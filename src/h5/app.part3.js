@@ -68,7 +68,7 @@
 
   // ---------------------------------------------------------------- 设置
   function renderSettings() {
-    $('setPhone').textContent = CFG.phone || '—';
+    $('setPhone').textContent = currentPhone() || '—';
     $('setSession').textContent = S.logged ? '已登录' : '未登录';
     $('setLogin').textContent = lastLoginText;
     $('setModel').textContent = S.info.model ? (S.info.brand + ' ' + S.info.model) : '—';
@@ -361,6 +361,34 @@
       refreshBoard(true);
     });
 
+    // 动态加入「切换账号」（index.html 保持不动）
+    var btnSwitch = document.createElement('button');
+    btnSwitch.className = 'btn ghost';
+    btnSwitch.id = 'btnSwitch';
+    btnSwitch.textContent = '切换账号';
+    $('btnClear').parentElement.appendChild(btnSwitch);
+    $('btnSwitch').addEventListener('click', function () {
+      clearSavedCreds();
+      S.logged = false;
+      S.cache = {};
+      if (window.JRBridge && window.JRBridge.clearCookies) window.JRBridge.clearCookies();
+      if (hasCreds()) {
+        // 本机有 config.js 内置账号兜底：直接重新登录，不弹窗
+        ensureSession(true).then(function () {
+          toast('已用内置账号登录');
+          renderSettings();
+          refreshBoard(true);
+        }).catch(function (e) { openErrorSheet(e); });
+      } else {
+        // 分发版：弹登录窗，成功后重新加载
+        waitForLogin().then(function () {
+          renderSettings();
+          refreshBoard(true);
+          getOrders(true).catch(function () { });
+        });
+      }
+    });
+
     $('swSign').addEventListener('click', function () {
       var on = !this.classList.contains('on');
       if (window.JRBridge && window.JRBridge.setSignReminder) {
@@ -418,10 +446,7 @@
   };
 
   async function boot() {
-    if (!CFG.phone || !CFG.password) {
-      $('topMeta').textContent = '缺少账号配置（config.js）';
-      setDot('bad');
-    }
+    initAuth();
     S.date = todayStr();
     if (window.JRBridge && window.JRBridge.info) {
       try { S.info = JSON.parse(window.JRBridge.info()); } catch (e) { }
@@ -430,6 +455,12 @@
     renderCards();
     renderSettings();
     bind();
+    if (!hasCreds()) {
+      // 分发版无内置账号：先等用户在登录窗登录，成功后再继续
+      setDot('bad');
+      $('topMeta').textContent = '未登录，请先登录';
+      await waitForLogin();
+    }
     setDot('busy');
     $('topMeta').textContent = '正在登录…';
     try {

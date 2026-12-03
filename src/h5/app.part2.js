@@ -146,6 +146,16 @@
     return false;
   }
 
+  // 解析 "08:30-09:00" 形式；跨午夜（如 23:00-00:00）把结束小时加 24
+  function parseTimeRange(time) {
+    var m = /^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})/.exec(String(time).replace(/\s/g, ''));
+    if (!m) return null;
+    var sh = parseInt(m[1], 10);
+    var eh = parseInt(m[3], 10);
+    if (eh < sh) eh += 24;
+    return { sh: sh, sm: parseInt(m[2], 10), eh: eh, em: parseInt(m[4], 10) };
+  }
+
   function cardHtml(d) {
     var c = S.cache[d.id + '|' + S.date];
     var headOpen = '<div class="card-head"><div class="name">' + esc(d.name) + '</div>';
@@ -164,16 +174,21 @@
       return '<div class="card">' + headOpen + '<div class="free none">不可约</div></div>' +
         '<div class="card-note">当日无可预约时段（自定义时段或已关闭）</div></div>';
     }
+    var firstRange = parseTimeRange(slots[0].time);
+    var lastRange = parseTimeRange(slots[slots.length - 1].time);
+    // 非整点起始（如 08:30）或含半小时段：按小时对齐，半小时用半格颜色显示
+    var useTicks = !!(firstRange && lastRange) &&
+      (firstRange.sm !== 0 || slots.some(function (s) { return s.dur < 60; }));
     var totalFree = 0;
     var mineCount = 0;
     var blocks = slots.map(function (s) {
       if (!s.occ) totalFree += s.dur;
-      var mine = s.occ && s.users.some(function (u) { return u.phone && u.phone === CFG.phone; });
+      var mine = s.occ && s.users.some(function (u) { return u.phone && u.phone === currentPhone(); });
       if (mine) mineCount++;
       var sel = !s.occ && selectedSlot(d.id, s.slot);
       var cls = sel ? 'sel' : (s.occ ? (mine ? 'mine' : 'occ') : 'free');
       var label = '';
-      if (!sel) {
+      if (!useTicks && !sel) {
         var st = String(s.time).split('-')[0] || '';
         var hm = st.split(':');
         if (hm.length === 2) {
@@ -188,9 +203,29 @@
     var freeBadge = totalFree
       ? '<div class="free">空闲 ' + fmtDur(totalFree) + '</div>'
       : '<div class="free none">全满</div>';
+    var timelineInner = blocks;
+    if (useTicks) {
+      var leadGap = firstRange.sm;                                  // 起始半小时留白（如 08:00-08:30）
+      var tailGap = lastRange.em ? 60 - lastRange.em : 0;          // 结束不足一小时的留白
+      var startHour = firstRange.sh;
+      var endHour = lastRange.eh + (lastRange.em ? 1 : 0);
+      var windowMin = (endHour - startHour) * 60;
+      var extras = '';
+      if (leadGap) extras += '<div class="gap" style="flex:' + leadGap + ' 1 0" aria-hidden="true"></div>';
+      extras += blocks;
+      if (tailGap) extras += '<div class="gap" style="flex:' + tailGap + ' 1 0" aria-hidden="true"></div>';
+      var ticks = '';
+      for (var h = startHour; h < endHour; h++) {
+        var leftPct = ((h - startHour) * 60 / windowMin * 100).toFixed(3);
+        var widthPct = (60 / windowMin * 100).toFixed(3);
+        ticks += '<span class="tick" style="left:' + leftPct + '%;width:' + widthPct + '%">' +
+          (h >= 24 ? h - 24 : h) + '</span>';
+      }
+      timelineInner = extras + '<div class="ticks">' + ticks + '</div>';
+    }
     return '<div class="card' + (mineCount ? ' mine' : '') + '">' +
       headOpen + freeBadge + '</div>' +
-      '<div class="timeline">' + blocks + '</div>' +
+      '<div class="timeline">' + timelineInner + '</div>' +
       '<div class="axis"><span>' + esc(slots[0].time.split('-')[0]) + '</span><span>' +
       esc(slots[slots.length - 1].time.split('-')[1]) + '</span></div>' +
       '</div>';

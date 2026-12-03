@@ -290,6 +290,117 @@
     try { localStorage.setItem('jr_fav', JSON.stringify(S.favorites)); } catch (e) { }
   }
 
+  // ---------------------------------------------------------------- 登录凭据
+  // 优先级：登录窗保存的本地凭据（永久） > config.js 内置账号（本机/调试） > 无（弹登录窗）
+  var AUTH_KEY = 'jr_auth';
+  var creds = { phone: '', password: '', source: '' };   // source: 'local' | 'config'
+
+  function initAuth() {
+    var saved = null;
+    try { saved = JSON.parse(localStorage.getItem(AUTH_KEY) || 'null'); } catch (e) { }
+    if (saved && saved.phone && saved.password) {
+      creds = { phone: String(saved.phone), password: String(saved.password), source: 'local' };
+    } else if (CFG.phone && CFG.password) {
+      creds = { phone: CFG.phone, password: CFG.password, source: 'config' };
+    } else {
+      creds = { phone: '', password: '', source: '' };
+    }
+  }
+  function hasCreds() { return !!(creds.phone && creds.password); }
+  function currentPhone() { return creds.phone || ''; }
+  function saveCreds(phone, password) {
+    creds = { phone: phone, password: password, source: 'local' };
+    try { localStorage.setItem(AUTH_KEY, JSON.stringify({ phone: phone, password: password })); } catch (e) { }
+  }
+  function clearSavedCreds() {
+    try { localStorage.removeItem(AUTH_KEY); } catch (e) { }
+    initAuth();
+  }
+
+  // ---------------------------------------------------------------- 登录窗
+  var loginReady = false;
+  var loginResolve = null;
+
+  function buildLogin() {
+    if (loginReady) return;
+    var wrap = document.createElement('div');
+    wrap.className = 'login-wrap hidden';
+    wrap.id = 'loginWrap';
+    wrap.innerHTML =
+      '<div class="login-card">' +
+        '<div class="login-logo">▦</div>' +
+        '<div class="login-title">设备预约</div>' +
+        '<div class="login-sub">登录后查看与预约设备</div>' +
+        '<label for="loginPhone">手机号</label>' +
+        '<input id="loginPhone" type="tel" inputmode="numeric" maxlength="11" ' +
+          'autocomplete="username" placeholder="请输入手机号">' +
+        '<label for="loginPassword">密码</label>' +
+        '<input id="loginPassword" type="password" autocomplete="current-password" placeholder="请输入密码">' +
+        '<div class="login-err" id="loginErr"></div>' +
+        '<button class="btn" id="loginBtn">登录</button>' +
+        '<div class="login-foot">登录信息仅保存在本机，长期有效</div>' +
+      '</div>';
+    document.body.appendChild(wrap);
+
+    $('loginBtn').addEventListener('click', submitLogin);
+    $('loginPassword').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') submitLogin();
+    });
+    $('loginPhone').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') $('loginPassword').focus();
+    });
+    $('loginPhone').addEventListener('input', function () {
+      this.value = this.value.replace(/\D/g, '').slice(0, 11);
+    });
+    loginReady = true;
+  }
+
+  function showLogin() {
+    buildLogin();
+    $('loginErr').textContent = '';
+    $('loginWrap').classList.remove('hidden');
+  }
+  function hideLogin() {
+    $('loginWrap').classList.add('hidden');
+  }
+  function waitForLogin() {
+    showLogin();
+    return new Promise(function (resolve) { loginResolve = resolve; });
+  }
+  function loginError(msg) {
+    $('loginErr').textContent = msg || '';
+  }
+
+  async function submitLogin() {
+    var phone = $('loginPhone').value.trim();
+    var password = $('loginPassword').value;
+    if (!/^1\d{10}$/.test(phone)) { loginError('请输入 11 位手机号'); return; }
+    if (!password) { loginError('请输入密码'); return; }
+    var btn = $('loginBtn');
+    btn.disabled = true;
+    btn.textContent = '登录中…';
+    loginError('');
+    try {
+      await loginRequest(phone, password);
+      saveCreds(phone, password);
+      S.logged = true;
+      S.loginAt = Date.now();
+      lastLoginText = hhmmss(new Date());
+      hideLogin();
+      setDot('ok');
+      if (loginResolve) {
+        var fn = loginResolve;
+        loginResolve = null;
+        fn();
+      }
+    } catch (e) {
+      loginError(String((e && e.message) || e));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '登录';
+    }
+  }
+
   // ---------------------------------------------------------------- 网络封装
   function raw(method, path, opts) {
     var req = Object.assign({ method: method, url: path, followRedirects: true, timeoutMs: 15000 }, opts || {});
@@ -314,15 +425,15 @@
 
   var lastLoginText = '—';
 
-  async function ensureSession(force) {
-    if (!force && S.logged && Date.now() - S.loginAt < 10 * 60 * 1000) return;
+  // 单次账号密码登录请求；成功返回，失败抛 AppError
+  async function loginRequest(phone, password) {
     await raw('GET', CFG.shop_path || '/index.php/sjsw');
     var r = await raw('POST', '/index.php/Wechat/User/login_in', {
       headers: {
         'X-Requested-With': 'XMLHttpRequest',
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
       },
-      rawBody: JSON.stringify({ phone: CFG.phone, number: null, password: CFG.password, code: null })
+      rawBody: JSON.stringify({ phone: phone, number: null, password: password, code: null })
     });
     var ok = false;
     try {
@@ -331,11 +442,18 @@
     } catch (e) {
       ok = /登录成功|"code"\s*:\s*200/.test(r.body);
     }
-    if (!ok) {
+    if (!ok) throw new AppError('登录失败：' + errText(r.body));
+    return r;
+  }
+
+  async function ensureSession(force) {
+    if (!force && S.logged && Date.now() - S.loginAt < 10 * 60 * 1000) return;
+    if (!hasCreds()) {
       S.logged = false;
       setDot('bad');
-      throw new AppError('登录失败：' + errText(r.body));
+      throw new AppError('未登录');
     }
+    await loginRequest(creds.phone, creds.password);
     S.logged = true;
     S.loginAt = Date.now();
     lastLoginText = hhmmss(new Date());
